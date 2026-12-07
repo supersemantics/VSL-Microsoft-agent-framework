@@ -2,7 +2,7 @@
 
 A [Microsoft Agent Framework](https://learn.microsoft.com/en-us/agent-framework/overview/) (`agent-framework`) adapter for [vsl-core](https://github.com/supersemantics/VSL-Core): implements `vsl_core.conformance.protocol.VSLAdapter` and provides `VSLFunctionMiddleware`, a `FunctionMiddleware` subclass that gates every tool call an `Agent` makes before it fires.
 
-Requires vsl-core 0.4.0 or later and agent-framework-core 1.25 or later.
+Requires vsl-core 0.4 or 0.5 and agent-framework-core 1.25 or later.
 
 Is:
 

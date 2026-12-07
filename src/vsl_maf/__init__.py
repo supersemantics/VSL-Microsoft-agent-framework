@@ -3,7 +3,7 @@ import vsl_core as _vsl_core
 from .adapter import MAFAdapter
 from .integration import VSLFunctionMiddleware, VSLGateDenied, tool_arguments
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 # Constructs without assurance_basis, write_action() and enforcement() arrived in
 # vsl-core 0.4.0; this package's docs and examples rely on them.

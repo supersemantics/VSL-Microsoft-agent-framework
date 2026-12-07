@@ -2,7 +2,16 @@
 
 What changed in each release, and why. Newest first.
 
-## 0.3.0 (unreleased): vsl-core 0.4, no F2 claims
+## 0.3.1 (unreleased): works with vsl-core 0.5
+
+**Before:** vsl-maf required vsl-core `>=0.4,<0.5`, so it could not be installed next to
+vsl-core 0.5.0.
+
+**After:** it requires `>=0.4,<0.6`. vsl-core 0.5.0 adds governance specs (`vsl_core.spec`) and
+changes nothing this package uses; the test suite passes against both 0.4 and 0.5. No code
+changes.
+
+## 0.3.0 (2026-11-26, tag `v0.3.0`): vsl-core 0.4, no F2 claims
 
 **Before:** vsl-maf required vsl-core `>=0.3,<0.4`. Every example and test passed
 `assurance_basis=AssuranceBasis(...)`, and `MAFAdapter` scanned a monitor's or rule's source to
