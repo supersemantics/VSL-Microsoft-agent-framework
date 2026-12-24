@@ -2,6 +2,13 @@
 
 What changed in each release, and why. Newest first.
 
+## Unreleased
+
+- Reject non-boolean Gamma evaluation results before a guarded action, and
+  regression-test error routing and real-agent execution, including streaming.
+- Document matching gate/action identity and instance IDs and cluster-key
+  migration; retain historical ledger entries unchanged.
+
 ## 0.4.0 (2026-12-24, tag `v0.4.0`): works with vsl-core 0.6
 
 **Before:** vsl-maf read an Invariant rule's result by truthiness, so a rule that returned the text `"false"` passed. It required vsl-core `>=0.4,<0.6`.

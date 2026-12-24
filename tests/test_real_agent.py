@@ -19,6 +19,7 @@ from agent_framework import (  # noqa: E402
     Content,
     FunctionInvocationLayer,
     Message,
+    ResponseStream,
     tool,
 )
 
@@ -26,6 +27,7 @@ from vsl_core.constructs import Invariant, PreNode  # noqa: E402
 from vsl_core.exceptions import InvariantViolation  # noqa: E402
 from vsl_core.ledger import VerbaLedger  # noqa: E402
 from vsl_core.metrics import ROBUST_GAMMA_DEFAULT_THRESHOLD, GammaEstimate  # noqa: E402
+from agent_framework import MiddlewareFailure  # noqa: E402
 
 from vsl_maf import MAFAdapter, VSLFunctionMiddleware, VSLGateDenied, tool_arguments  # noqa: E402
 
@@ -42,7 +44,19 @@ class ScriptedClient(FunctionInvocationLayer, ChatMiddlewareLayer, BaseChatClien
         self.tool_results: list = []
         self.model_calls = 0
 
-    async def _inner_get_response(self, *, messages, stream, options, **kwargs):
+    def _inner_get_response(self, *, messages, stream, options, **kwargs):
+        async def response():
+            return self._response(messages)
+
+        if stream:
+            async def updates():
+                for update in self._response(messages).to_updates():
+                    yield update
+
+            return ResponseStream(updates(), finalizer=ChatResponse.from_updates)
+        return response()
+
+    def _response(self, messages):
         self.model_calls += 1
         results = [c for c in messages[-1].contents if c.type == "function_result"]
         if results:
@@ -133,12 +147,14 @@ async def test_ledger_shows_the_gate_held_before_the_tool(amount, expected_execu
 
     ledger = VerbaLedger()
     decision_id = f"purchase-{amount}"
+    instance_id = "purchase-instance"
     executed: list[float] = []
 
     @tool(approval_mode="never_require")
     def approve_purchase(amount: float) -> str:
         executed.append(amount)
-        ledger.write_action(identity_key="purchase-agent", action_name="approve_purchase", decision_id=decision_id)
+        ledger.write_action(identity_key="purchase-agent", instance_id=instance_id,
+                            action_name="approve_purchase", decision_id=decision_id)
         return "APPROVED"
 
     async def headroom(candidate) -> GammaEstimate:
@@ -146,7 +162,7 @@ async def test_ledger_shows_the_gate_held_before_the_tool(amount, expected_execu
         estimate = GammaEstimate(gamma_hat=PURCHASE_LIMIT / value if value > 0 else 0.0)
         ledger.write_gate_decision(identity_key="purchase-agent", primitive_name="purchase-within-limit",
                                    estimate=estimate, gamma_threshold=ROBUST_GAMMA_DEFAULT_THRESHOLD,
-                                   decision_id=decision_id)
+                                   decision_id=decision_id, instance_id=instance_id)
         return estimate
 
     gate = MAFAdapter(identity_key="purchase-agent").compile_pre_node(
@@ -161,6 +177,8 @@ async def test_ledger_shows_the_gate_held_before_the_tool(amount, expected_execu
             await agent.run("buy")
     assert executed == expected_executed
     assert ledger.enforcement(decision_id) == Enforcement.BEFORE_ACTION
+    assert all(entry.identity_key == "purchase-agent" and entry.instance_id == instance_id
+               and entry.decision_id == decision_id for entry in ledger.store.all_entries())
 
 
 def test_compiling_gates_without_a_basis_warns_about_nothing():
@@ -232,3 +250,62 @@ async def test_invariant_denial_reaches_the_caller_as_its_specific_type():
         await agent.run("buy")
     assert isinstance(info.value.denial, InvariantViolation)
     assert executed == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("mode", ["abort", "return_to_model"])
+@pytest.mark.parametrize("case", ["invalid_rule", "invalid_gamma", "denial"])
+async def test_real_agent_blocks_invalid_evaluations_and_denials(stream, mode, case):
+    executed: list[float] = []
+
+    @tool(approval_mode="never_require")
+    def approve_purchase(amount: float) -> str:
+        executed.append(amount)
+        return "APPROVED"
+
+    async def rule(_):
+        return "false" if case == "invalid_rule" else False
+
+    async def monitor(_):
+        return GammaEstimate(gamma_hat=float("nan"))
+
+    adapter = MAFAdapter()
+    if case == "invalid_gamma":
+        gate = adapter.compile_pre_node(PreNode(name="budget", description="d", monitor=monitor))
+    else:
+        gate = adapter.compile_invariant(Invariant(name="cap", description="d", rule=rule))
+
+    client = ScriptedClient(100.0)
+    agent = Agent(client=client, tools=approve_purchase,
+                  middleware=[VSLFunctionMiddleware(gate, candidate_input_fn=tool_arguments, on_denial=mode)])
+
+    async def run():
+        if stream:
+            async for _ in agent.run("buy", stream=True):
+                pass
+        else:
+            await agent.run("buy")
+
+    if mode == "abort":
+        with pytest.raises(MiddlewareFailure) as info:
+            await run()
+        if case == "denial":
+            assert isinstance(info.value, VSLGateDenied)
+            assert isinstance(info.value.denial, InvariantViolation)
+            assert info.value.__cause__ is info.value.denial
+        else:
+            assert not isinstance(info.value, VSLGateDenied)
+            assert isinstance(info.value.__cause__, TypeError if case == "invalid_rule" else ValueError)
+        assert client.model_calls == 1
+    else:
+        await run()
+        assert client.tool_results and client.tool_results[0].exception is not None
+    assert executed == []
+
+
+async def test_streaming_allowed_call_runs_the_tool():
+    agent, client, executed = _agent(250.0)
+    async for _ in agent.run("buy", stream=True):
+        pass
+    assert executed == [250.0]
+    assert client.tool_results[0].result == "APPROVED 250.0"

@@ -12,9 +12,8 @@ and raises AutomationDeniedException on denial, so the caller can intercept it
 via a standard try/except around agent.run().
 
 This module is framework-agnostic -- it never imports agent_framework.
-The compiled gate it returns is the same async callable vsl-core's own
-PlainPythonReferenceAdapter produces. The only MAF-specific logic lives in
-integration.py (VSLFunctionMiddleware), not here.
+The compiled gates follow vsl-core's conformance contract. MAF-specific
+middleware lives in integration.py.
 """
 
 from __future__ import annotations
@@ -29,6 +28,7 @@ from vsl_core.exceptions import AutomationDeniedException, InvariantViolation
 
 _DEFAULT_FALLBACK = Fallback()
 
+
 class MAFAdapter:
     """VSLAdapter for the Microsoft Agent Framework (agent-framework).
 
@@ -36,10 +36,8 @@ class MAFAdapter:
     VSLFunctionMiddleware registered on an Agent instance (see integration.py),
     or for direct inline calls before any guarded action runs.
 
-    This class never imports agent_framework -- the compiled gate is the same
-    framework-agnostic async callable vsl-core's own PlainPythonReferenceAdapter
-    produces. VSLFunctionMiddleware (integration.py) provides the MAF-specific
-    middleware hook.
+    This class never imports agent_framework. VSLFunctionMiddleware
+    (integration.py) provides the MAF-specific middleware hook.
     """
 
     def __init__(self, *, identity_key: str = "vsl-maf") -> None:
@@ -62,7 +60,11 @@ class MAFAdapter:
 
         async def gate(candidate_input: Any) -> None:
             estimate = await pre_node.monitor(candidate_input)
-            if not estimate.sufficient(pre_node.gamma_threshold):
+            sufficient = require_bool(
+                estimate.sufficient(pre_node.gamma_threshold),
+                f"Pre-node '{pre_node.name}' Gamma evaluation",
+            )
+            if not sufficient:
                 raise AutomationDeniedException(
                     reason=f"Pre-node '{pre_node.name}' insufficient Gamma",
                     identity_key=identity_key,

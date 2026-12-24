@@ -19,13 +19,17 @@ the run with `VSLGateDenied`, so the example's own code sees it. Every gate
 decision is recorded with `write_gate_decision()` in a JSONL ledger.
 
 The tool records itself with `write_action()`, so `ledger.enforcement(decision_id)`
-shows whether both gates held before it ran.
+shows whether both gates held before it ran. Gate and action records share a
+decision ID, agent identity and instance ID. The sample assigns one decision ID
+per sequential `agent.run()` and uses shared mutable state; do not reuse it for
+concurrent runs without per-call correlation.
 
 Needs real Azure/Foundry credentials, because the example creates a real `Agent`
 backed by `FoundryChatClient`:
 
 ```bash
 pip install "agent-framework-core>=1.25" agent-framework-foundry azure-identity
+pip install vsl-maf
 export FOUNDRY_PROJECT_ENDPOINT=https://<your-service>.services.ai.azure.com/api/projects/<your-project>
 export FOUNDRY_MODEL=gpt-4o-mini
 az login

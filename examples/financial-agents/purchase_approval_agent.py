@@ -17,7 +17,7 @@ never handed a tool error to talk its way around.
 
 Setup:
     pip install "agent-framework-core>=1.25" agent-framework-foundry azure-identity
-    pip install git+https://github.com/supersemantics/VSL-Core.git
+    pip install vsl-maf
     export FOUNDRY_PROJECT_ENDPOINT=https://<service>.services.ai.azure.com/api/projects/<project>
     export FOUNDRY_MODEL=gpt-4o-mini
     az login
@@ -47,6 +47,7 @@ from vsl_core.metrics import ROBUST_GAMMA_DEFAULT_THRESHOLD, GammaEstimate
 from vsl_maf import MAFAdapter, VSLFunctionMiddleware, VSLGateDenied, tool_arguments
 
 AGENT_ID = "purchase-agent"
+INSTANCE_ID = str(uuid.uuid4())
 HARD_CAP = 1000.0
 DAILY_BUDGET_REMAINING = 500.0
 BUDGET_GATE = "purchase-within-budget"
@@ -64,7 +65,8 @@ def approve_purchase(
 ) -> str:
     """Approve a purchase transaction."""
     result = f"APPROVED: ${amount:.2f} from {vendor}"
-    ledger.write_action(identity_key=AGENT_ID, action_name="approve_purchase", decision_id=current_decision["id"])
+    ledger.write_action(identity_key=AGENT_ID, instance_id=INSTANCE_ID,
+                        action_name="approve_purchase", decision_id=current_decision["id"])
     return result
 
 
@@ -74,6 +76,7 @@ async def budget_headroom(candidate: dict[str, Any]) -> GammaEstimate:
     estimate = GammaEstimate(gamma_hat=DAILY_BUDGET_REMAINING / amount if amount > 0 else 0.0)
     ledger.write_gate_decision(
         identity_key=AGENT_ID,
+        instance_id=INSTANCE_ID,
         primitive_name=BUDGET_GATE,                     # must equal the PreNode's name
         estimate=estimate,
         gamma_threshold=ROBUST_GAMMA_DEFAULT_THRESHOLD,  # must equal the PreNode's threshold
@@ -85,7 +88,8 @@ async def budget_headroom(candidate: dict[str, Any]) -> GammaEstimate:
 async def under_hard_cap(candidate: dict[str, Any]) -> bool:
     holds = 0.0 < float(candidate.get("amount", 0.0)) <= HARD_CAP
     ledger.write_gate_decision(
-        identity_key=AGENT_ID, primitive_name=CAP_GATE, allowed=holds, decision_id=current_decision["id"]
+        identity_key=AGENT_ID, instance_id=INSTANCE_ID, primitive_name=CAP_GATE,
+        allowed=holds, decision_id=current_decision["id"]
     )
     return holds
 
@@ -140,6 +144,7 @@ async def main() -> None:
                 ledger.write(
                     LedgerEntryType.TERMINAL if isinstance(denied.denial, InvariantViolation) else LedgerEntryType.PRE_NODE,
                     identity_key=AGENT_ID,
+                    instance_id=INSTANCE_ID,
                     decision_id=current_decision["id"],
                     payload={"escalated_to": "finance-approvers", "reason": denied.denial.reason},
                 )

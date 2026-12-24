@@ -29,6 +29,7 @@ Add the MAF connector for your model service as well, for example `agent-framewo
 
 ```python
 from typing import Annotated
+from uuid import uuid4
 
 from agent_framework import Agent, tool
 from agent_framework.foundry import FoundryChatClient
@@ -43,9 +44,13 @@ from vsl_maf import MAFAdapter, VSLFunctionMiddleware, VSLGateDenied, tool_argum
 REFUND_LIMIT = 500.0
 REFUND_GATE = "refund-within-policy"
 ledger = VerbaLedger()
+decision_id = str(uuid4())
+instance_id = str(uuid4())
 
 @tool(approval_mode="never_require")
 def issue_refund(amount: Annotated[float, Field(description="Refund amount")]) -> str:
+    ledger.write_action(identity_key="refund-agent", instance_id=instance_id,
+                        action_name="issue_refund", decision_id=decision_id)
     return f"Refunded {amount}"
 
 async def refund_headroom(candidate) -> GammaEstimate:
@@ -54,9 +59,11 @@ async def refund_headroom(candidate) -> GammaEstimate:
     estimate = GammaEstimate(gamma_hat=REFUND_LIMIT / amount if amount > 0 else 0.0)
     ledger.write_gate_decision(
         identity_key="refund-agent",
+        instance_id=instance_id,
         primitive_name=REFUND_GATE,
         estimate=estimate,
         gamma_threshold=ROBUST_GAMMA_DEFAULT_THRESHOLD,
+        decision_id=decision_id,
     )
     return estimate
 
@@ -80,7 +87,17 @@ async with Agent(
         print(f"Refund denied before it ran: {denied.denial.reason}")
 ```
 
-`compile_invariant` works the same way with an `Invariant`. Its denial carries the more specific `InvariantViolation` as `denied.denial`.
+`compile_invariant` works the same way with an `Invariant`. Its rule must return
+an actual boolean (including a NumPy boolean), not a string, integer, `None`
+or container. A false result
+produces the more specific `InvariantViolation` as `denied.denial`; an invalid
+result is an evaluation error, not a denial. Monitors must return a
+`GammaEstimate` with a finite score or positive infinity, and a finite,
+nonnegative estimation error; thresholds must be finite and greater than 1.
+
+Migrate truthy/falsy rule results to explicit booleans. Validation occurs after
+the monitor or rule runs; those callbacks must not themselves perform the
+guarded action.
 
 ## How a denial reaches your code
 
@@ -90,7 +107,10 @@ So by default (`on_denial="abort"`) a denial raises `VSLGateDenied`, a subclass 
 
 `on_denial="return_to_model"` keeps MAF's default: the model gets a tool error and the run continues. The tool still never runs. Use it only when you want the model to explain the refusal or take another route, knowing your code is not told.
 
-A gate that fails for another reason (a monitor raising `RuntimeError`, say) also aborts with `MiddlewareFailure` in `"abort"` mode, so the tool never runs unguarded.
+A gate that fails for another reason (including invalid rule or Gamma values)
+also aborts with `MiddlewareFailure` chained to the original error in `"abort"`
+mode, so the tool never runs unguarded. In `"return_to_model"` mode, MAF routes
+the evaluation error to the model as a tool error, just as it does a denial.
 
 A caveat from MAF itself: when the model asks for several tools at once, an abort cancels the rest of the batch cooperatively. A synchronous tool body already running in a worker thread cannot be interrupted, though its result is discarded. Each gated tool's own gate still runs before that tool.
 
@@ -136,15 +156,23 @@ Nothing in this package writes to a `VerbaLedger`. That is the application's cho
 
 - For a PreNode, pass the monitor's `GammaEstimate` and the PreNode's `gamma_threshold`. `allowed` is then computed with the same check the gate makes, and a contradiction is refused.
 - For an Invariant, pass `allowed=holds`.
-- Pass a `decision_id` to group a decision's records.
+- Pass a `decision_id` to group a decision's records. Use the same
+  `identity_key` and `instance_id` (including `None`) for each gate and action.
+  Core 0.6 also considers earlier instances of the same identity; the acting
+  instance's own gate records take precedence.
 
 A denied gate's record flags drift, so follow it with the decision's next entry (`PRE_NODE`, then `VERIFICATION`, or `TERMINAL`) from your `except VSLGateDenied` block, as `examples/financial-agents/purchase_approval_agent.py` does. An agent with no ledger calls produces working gates and no audit trail, and this package won't warn you.
 
 To show whether each gate held before its tool, also record the tool call with `write_action()` (vsl-core 0.4.0), from the tool's body, under the same `decision_id`. `ledger.enforcement(decision_id)` then returns `BEFORE_ACTION`, `AFTER_ACTION` or `NOT_OBSERVED`, computed from the order of the records:
 
 ```python
-ledger.write_action(identity_key="refund-agent", action_name="issue_refund", decision_id=decision_id)
+ledger.write_action(identity_key="refund-agent", instance_id=instance_id,
+                    action_name="issue_refund", decision_id=decision_id)
 ```
+
+The usage example uses one decision ID for one run. In applications with
+concurrent calls or multiple independent decisions per run, propagate a distinct
+decision ID and the correct agent instance through each gate and action.
 
 `VerbaLedger` accepts any `LedgerStore`: `JsonlLedgerStore` for a local append-only file, or the optional immudb store in vsl-core.
 
@@ -164,6 +192,7 @@ handover = ledger.write_handover(
 # ...inside the refund agent's monitor:
 ledger.write_gate_decision(
     identity_key="refund-agent",
+    instance_id=instance_id,
     primitive_name=REFUND_GATE,
     estimate=estimate,
     gamma_threshold=ROBUST_GAMMA_DEFAULT_THRESHOLD,
@@ -174,7 +203,7 @@ ledger.write_gate_decision(
 
 When the sub-agent is called as a tool, the calling agent's `VSLFunctionMiddleware` sees that call like any other, so the same gating applies to the hand-off itself.
 
-Gating every tool call does not make the composed system safe. vsl-core's motivating example is the 2010 Flash Crash: every participant's Gamma was above 1, and the Cluster-level Gamma was still 0. If several agents coordinate on one outcome, declare them as a `vsl_core.cluster.Cluster` and pass its `cluster_key` on their records. The Cluster's `invariants` are plain `Invariant` objects, compiled and wired through `MAFAdapter`/`VSLFunctionMiddleware` like any other.
+Gating every tool call does not make the composed system safe. vsl-core's motivating example is the 2010 Flash Crash: every participant's Gamma was above 1, and the Cluster-level Gamma was still 0. If several agents coordinate on one outcome, declare them as a `vsl_core.cluster.Cluster` and pass its `cluster_key` on their records. The Cluster's `invariants` are plain `Invariant` objects, compiled and wired through `MAFAdapter`/`VSLFunctionMiddleware` like any other. Core 0.6 uses `cluster-v2-` derived keys when an identity contains `|`; other identities retain the original form. Recompute current configured keys from constituents when upgrading, but never rewrite historical ledger entries.
 
 ## What a gate reports
 
